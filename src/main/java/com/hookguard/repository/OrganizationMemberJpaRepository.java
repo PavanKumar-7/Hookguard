@@ -24,5 +24,7 @@ public interface OrganizationMemberJpaRepository extends JpaRepository<Organizat
 
     long countByOrganization_IdAndRole(Long organizationId, OrganizationRole role);
 
+    boolean existsByOrganization_IdAndUser_Email(Long organizationId, String email);
+
     void deleteAllByOrganization_Id(Long organizationId);
 }

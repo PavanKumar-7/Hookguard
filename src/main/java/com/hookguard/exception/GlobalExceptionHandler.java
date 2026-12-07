@@ -108,6 +108,19 @@ public class GlobalExceptionHandler {
         return buildError(HttpStatus.PAYLOAD_TOO_LARGE, ex.getMessage());
     }
 
+    @ExceptionHandler(RateLimitExceededException.class)
+    public ResponseEntity<ApiErrorResponse> handleRateLimitExceeded(RateLimitExceededException ex) {
+        ApiErrorResponse error = new ApiErrorResponse(
+                HttpStatus.TOO_MANY_REQUESTS.value(),
+                HttpStatus.TOO_MANY_REQUESTS.getReasonPhrase(),
+                ex.getMessage(),
+                Instant.now()
+        );
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header(org.springframework.http.HttpHeaders.RETRY_AFTER, String.valueOf(ex.getRetryAfterSeconds()))
+                .body(error);
+    }
+
     @ExceptionHandler(DuplicateEmailException.class)
     public ResponseEntity<ApiErrorResponse> handleDuplicateEmail(DuplicateEmailException ex) {
         return buildError(HttpStatus.CONFLICT, ex.getMessage());
@@ -121,6 +134,16 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(InvalidOrganizationContextException.class)
     public ResponseEntity<ApiErrorResponse> handleInvalidOrganizationContext(InvalidOrganizationContextException ex) {
         return buildError(HttpStatus.BAD_REQUEST, ex.getMessage());
+    }
+
+    @ExceptionHandler(InvalidOrganizationInvitationException.class)
+    public ResponseEntity<ApiErrorResponse> handleInvalidOrganizationInvitation(InvalidOrganizationInvitationException ex) {
+        return buildError(HttpStatus.BAD_REQUEST, ex.getMessage());
+    }
+
+    @ExceptionHandler(InvitationCreationDisabledException.class)
+    public ResponseEntity<ApiErrorResponse> handleInvitationCreationDisabled(InvitationCreationDisabledException ex) {
+        return buildError(HttpStatus.FORBIDDEN, ex.getMessage());
     }
 
     @ExceptionHandler(InsufficientAuthenticationException.class)

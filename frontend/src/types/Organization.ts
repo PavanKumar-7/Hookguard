@@ -13,11 +13,46 @@ export type OrganizationMember = {
   createdAt: string
 }
 
-export type AddOrganizationMemberRequest = {
+export type UpdateOrganizationMemberRoleRequest = {
+  role: OrganizationRole
+}
+
+export type OrganizationInvitationStatus =
+  | 'PENDING'
+  | 'ACCEPTED'
+  | 'REVOKED'
+  | 'DECLINED'
+
+export type CreateOrganizationInvitationRequest = {
   email: string
   role: OrganizationRole
 }
 
-export type UpdateOrganizationMemberRoleRequest = {
+export type OrganizationInvitation = {
+  id: number
+  organizationId: number
+  organizationName: string
+  invitedEmail: string
   role: OrganizationRole
+  status: OrganizationInvitationStatus
+  expiresAt: string
+  createdAt: string
+}
+
+export type CreateOrganizationInvitationResponse = OrganizationInvitation & {
+  invitationToken: string
+}
+
+export type IncomingOrganizationInvitation = {
+  id: number
+  organizationId: number
+  organizationName: string
+  role: OrganizationRole
+  invitedByEmail: string
+  expiresAt: string
+  createdAt: string
+}
+
+export type AcceptOrganizationInvitationRequest = {
+  token: string
 }

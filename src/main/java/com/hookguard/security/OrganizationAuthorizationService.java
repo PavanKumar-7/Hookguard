@@ -15,6 +15,10 @@ public class OrganizationAuthorizationService {
         requireAdminOrOwner(context);
     }
 
+    public void requireEndpointManage(OrganizationContext context) {
+        requireAdminOrOwner(context);
+    }
+
     public void requireEventRead(OrganizationContext context) {
         requireMember(context);
     }
@@ -37,6 +41,21 @@ public class OrganizationAuthorizationService {
             throw new AccessDeniedException("Access denied");
         }
         if (targetRole == OrganizationRole.OWNER && context.role() != OrganizationRole.OWNER) {
+            throw new AccessDeniedException("Access denied");
+        }
+    }
+
+    public void requireInvitationCreate(OrganizationContext context, OrganizationRole targetRole) {
+        requireMemberAdd(context, targetRole);
+    }
+
+    public void requireInvitationRead(OrganizationContext context) {
+        requireAdminOrOwner(context);
+    }
+
+    public void requireInvitationRevoke(OrganizationContext context, OrganizationRole invitationRole) {
+        requireAdminOrOwner(context);
+        if (invitationRole == OrganizationRole.OWNER && context.role() != OrganizationRole.OWNER) {
             throw new AccessDeniedException("Access denied");
         }
     }

@@ -1,13 +1,18 @@
 package com.hookguard.controller;
 
-import com.hookguard.dto.AddOrganizationMemberRequest;
+import com.hookguard.dto.AcceptOrganizationInvitationRequest;
+import com.hookguard.dto.CreateOrganizationInvitationRequest;
+import com.hookguard.dto.CreateOrganizationInvitationResponse;
 import com.hookguard.dto.CreateOrganizationRequest;
+import com.hookguard.dto.IncomingOrganizationInvitationResponse;
+import com.hookguard.dto.OrganizationInvitationResponse;
 import com.hookguard.dto.OrganizationMemberResponse;
 import com.hookguard.dto.UpdateOrganizationMemberRoleRequest;
 import com.hookguard.dto.UserOrganizationResponse;
 import com.hookguard.security.CurrentOrganization;
 import com.hookguard.security.HookGuardUserPrincipal;
 import com.hookguard.security.OrganizationContext;
+import com.hookguard.service.OrganizationInvitationService;
 import com.hookguard.service.OrganizationService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Positive;
@@ -33,19 +38,22 @@ import java.util.List;
 public class OrganizationController {
 
     private final OrganizationService organizationService;
+    private final OrganizationInvitationService invitationService;
 
-    public OrganizationController(OrganizationService organizationService) {
+    public OrganizationController(
+            OrganizationService organizationService,
+            OrganizationInvitationService invitationService
+    ) {
         this.organizationService = organizationService;
+        this.invitationService = invitationService;
     }
 
     @GetMapping
     public List<UserOrganizationResponse> listOrganizations(
             @AuthenticationPrincipal HookGuardUserPrincipal principal
     ) {
-        if (principal == null || principal.getId() == null) {
-            throw new InsufficientAuthenticationException("Authentication required");
-        }
-        return organizationService.listUserOrganizations(principal.getId());
+        Long userId = requirePrincipalId(principal);
+        return organizationService.listUserOrganizations(userId);
     }
 
     @PostMapping
@@ -53,10 +61,8 @@ public class OrganizationController {
             @AuthenticationPrincipal HookGuardUserPrincipal principal,
             @Valid @RequestBody CreateOrganizationRequest request
     ) {
-        if (principal == null || principal.getId() == null) {
-            throw new InsufficientAuthenticationException("Authentication required");
-        }
-        UserOrganizationResponse created = organizationService.createOrganization(principal.getId(), request);
+        Long userId = requirePrincipalId(principal);
+        UserOrganizationResponse created = organizationService.createOrganization(userId, request);
         return ResponseEntity.status(HttpStatus.CREATED).body(created);
     }
 
@@ -65,15 +71,6 @@ public class OrganizationController {
             @CurrentOrganization OrganizationContext organizationContext
     ) {
         return organizationService.listMembers(organizationContext);
-    }
-
-    @PostMapping("/members")
-    public ResponseEntity<OrganizationMemberResponse> addMember(
-            @CurrentOrganization OrganizationContext organizationContext,
-            @Valid @RequestBody AddOrganizationMemberRequest request
-    ) {
-        OrganizationMemberResponse added = organizationService.addMember(organizationContext, request);
-        return ResponseEntity.status(HttpStatus.CREATED).body(added);
     }
 
     @PatchMapping("/members/{memberId}")
@@ -94,6 +91,60 @@ public class OrganizationController {
         return ResponseEntity.noContent().build();
     }
 
+    @GetMapping("/invitations")
+    public List<OrganizationInvitationResponse> listOrganizationInvitations(
+            @CurrentOrganization OrganizationContext organizationContext
+    ) {
+        return invitationService.listOrganizationInvitations(organizationContext);
+    }
+
+    @PostMapping("/invitations")
+    public ResponseEntity<CreateOrganizationInvitationResponse> createInvitation(
+            @CurrentOrganization OrganizationContext organizationContext,
+            @Valid @RequestBody CreateOrganizationInvitationRequest request
+    ) {
+        CreateOrganizationInvitationResponse created =
+                invitationService.createInvitation(organizationContext, request);
+        return ResponseEntity.status(HttpStatus.CREATED).body(created);
+    }
+
+    @DeleteMapping("/invitations/{invitationId}")
+    public ResponseEntity<Void> revokeInvitation(
+            @CurrentOrganization OrganizationContext organizationContext,
+            @PathVariable @Positive(message = "Invitation ID must be positive") Long invitationId
+    ) {
+        invitationService.revokeInvitation(organizationContext, invitationId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/invitations/incoming")
+    public List<IncomingOrganizationInvitationResponse> listIncomingInvitations(
+            @AuthenticationPrincipal HookGuardUserPrincipal principal
+    ) {
+        Long userId = requirePrincipalId(principal);
+        return invitationService.listIncomingInvitations(userId);
+    }
+
+    @PostMapping("/invitations/accept")
+    public ResponseEntity<UserOrganizationResponse> acceptInvitation(
+            @AuthenticationPrincipal HookGuardUserPrincipal principal,
+            @Valid @RequestBody AcceptOrganizationInvitationRequest request
+    ) {
+        Long userId = requirePrincipalId(principal);
+        UserOrganizationResponse membership = invitationService.acceptInvitation(userId, request);
+        return ResponseEntity.ok(membership);
+    }
+
+    @PostMapping("/invitations/incoming/{invitationId}/decline")
+    public ResponseEntity<Void> declineIncomingInvitation(
+            @AuthenticationPrincipal HookGuardUserPrincipal principal,
+            @PathVariable @Positive(message = "Invitation ID must be positive") Long invitationId
+    ) {
+        Long userId = requirePrincipalId(principal);
+        invitationService.declineIncomingInvitation(userId, invitationId);
+        return ResponseEntity.noContent().build();
+    }
+
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deleteOrganization(
             @CurrentOrganization OrganizationContext organizationContext,
@@ -101,5 +152,12 @@ public class OrganizationController {
     ) {
         organizationService.deleteOrganization(organizationContext, id);
         return ResponseEntity.noContent().build();
+    }
+
+    private Long requirePrincipalId(HookGuardUserPrincipal principal) {
+        if (principal == null || principal.getId() == null) {
+            throw new InsufficientAuthenticationException("Authentication required");
+        }
+        return principal.getId();
     }
 }

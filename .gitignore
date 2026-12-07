@@ -1,4 +1,7 @@
 target/
+node_modules/
+dist/
+dist-ssr/
 .idea/
 *.iml
 .vscode/
@@ -7,5 +10,11 @@ target/
 .env
 .env.*
 *.env
+*.local
 application-local.properties
 application-*.local.properties
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks

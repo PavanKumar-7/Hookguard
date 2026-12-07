@@ -35,7 +35,7 @@ public class WebhookEndpoint {
     @Column(nullable = false)
     private boolean active;
 
-    @Column(name = "signing_secret", nullable = false, length = 100)
+    @Column(name = "signing_secret", nullable = false, length = 512)
     private String signingSecret;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)

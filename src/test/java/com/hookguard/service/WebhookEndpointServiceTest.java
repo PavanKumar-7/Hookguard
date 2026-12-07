@@ -1,5 +1,6 @@
 package com.hookguard.service;
 
+import com.hookguard.config.SecretEncryptionProperties;
 import com.hookguard.dto.CreateWebhookEndpointRequest;
 import com.hookguard.dto.CreateWebhookEndpointResponse;
 import com.hookguard.dto.WebhookEndpointResponse;
@@ -10,6 +11,7 @@ import com.hookguard.exception.EndpointNotFoundException;
 import com.hookguard.exception.InvalidDestinationUrlException;
 import com.hookguard.repository.OrganizationJpaRepository;
 import com.hookguard.repository.WebhookEndpointJpaRepository;
+import com.hookguard.repository.WebhookEventJpaRepository;
 import com.hookguard.security.DestinationUrlValidator;
 import com.hookguard.security.OrganizationAuthorizationService;
 import com.hookguard.security.OrganizationContext;
@@ -44,19 +46,30 @@ class WebhookEndpointServiceTest {
     private WebhookEndpointJpaRepository endpointRepository;
 
     @Mock
+    private WebhookEventJpaRepository eventRepository;
+
+    @Mock
     private OrganizationJpaRepository organizationRepository;
 
     @Mock
     private WebhookSignatureService signatureService;
 
+    private SecretEncryptionService secretEncryptionService;
     private WebhookEndpointService endpointService;
 
     @BeforeEach
     void setUp() {
+        SecretEncryptionProperties encryptionProperties = new SecretEncryptionProperties();
+        encryptionProperties.setMasterKey("SG9va0d1YXJkVGVzdEFlczI1Nk1hc3RlcktleSEhMDE=");
+        encryptionProperties.setKeyVersion("v1");
+        secretEncryptionService = new SecretEncryptionService(encryptionProperties);
+
         endpointService = new WebhookEndpointService(
                 endpointRepository,
+                eventRepository,
                 organizationRepository,
                 signatureService,
+                secretEncryptionService,
                 new DestinationUrlValidator(false),
                 new OrganizationAuthorizationService()
         );
@@ -135,7 +148,9 @@ class WebhookEndpointServiceTest {
         assertThat(passedToSave.getName()).isEqualTo("Payments Service");
         assertThat(passedToSave.getTargetUrl()).isEqualTo("https://example.com/webhooks/payments");
         assertThat(passedToSave.isActive()).isTrue();
-        assertThat(passedToSave.getSigningSecret()).isEqualTo("whsec_generated_123");
+        assertThat(passedToSave.getSigningSecret()).startsWith("enc:v1:");
+        assertThat(secretEncryptionService.decrypt(passedToSave.getSigningSecret(), 10L))
+                .isEqualTo("whsec_generated_123");
         assertThat(passedToSave.getOrganization()).isSameAs(org);
 
         assertThat(response).isEqualTo(
@@ -215,8 +230,10 @@ class WebhookEndpointServiceTest {
     void createEndpointAllowsPrivateTargetWhenOverrideEnabled() {
         WebhookEndpointService localEndpointService = new WebhookEndpointService(
                 endpointRepository,
+                eventRepository,
                 organizationRepository,
                 signatureService,
+                secretEncryptionService,
                 new DestinationUrlValidator(true),
                 new OrganizationAuthorizationService()
         );

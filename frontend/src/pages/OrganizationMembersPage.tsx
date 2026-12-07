@@ -1,9 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ApiRequestError } from '../api/apiError'
 import {
-  addOrganizationMember,
+  acceptOrganizationInvitation,
+  createOrganizationInvitation,
+  declineIncomingInvitation,
+  fetchIncomingInvitations,
+  fetchOrganizationInvitations,
   fetchOrganizationMembers,
   removeOrganizationMember,
+  revokeOrganizationInvitation,
   updateOrganizationMemberRole,
 } from '../api/organizationsApi'
 import { EmptyOrganizationPanel } from '../components/EmptyOrganizationPanel'
@@ -11,7 +16,12 @@ import { Modal } from '../components/Modal'
 import { useAuth } from '../hooks/useAuth'
 import { useOrganization } from '../hooks/useOrganization'
 import type { OrganizationRole } from '../types/Auth'
-import type { OrganizationMember } from '../types/Organization'
+import type {
+  CreateOrganizationInvitationResponse,
+  IncomingOrganizationInvitation,
+  OrganizationInvitation,
+  OrganizationMember,
+} from '../types/Organization'
 import { formatTimestamp } from '../utils/dateFormat'
 
 const ALL_ROLES: OrganizationRole[] = ['MEMBER', 'ADMIN', 'OWNER']
@@ -26,7 +36,7 @@ type PageFeedback = {
 function formatOrgMutationError(
   err: unknown,
   context: {
-    action: 'add' | 'update' | 'remove' | 'delete'
+    action: 'invite' | 'accept' | 'update' | 'remove' | 'revoke' | 'delete'
   },
 ): string {
   if (err instanceof ApiRequestError) {
@@ -35,17 +45,14 @@ function formatOrgMutationError(
     }
     if (err.status === 404) {
       switch (context.action) {
-        case 'add':
-          return 'No enabled user account was found for that email address (404).'
         case 'update':
         case 'remove':
           return 'That membership could not be found in the active organization (404).'
         case 'delete':
           return 'The organization could not be found (404).'
+        default:
+          return err.message
       }
-    }
-    if (err.status === 409) {
-      return err.message
     }
     return err.message
   }
@@ -59,6 +66,7 @@ export function OrganizationMembersPage() {
     activeOrganizationId,
     activeRole,
     refreshOrganizations,
+    selectOrganization,
     deleteOrganization,
   } = useOrganization()
 
@@ -69,6 +77,13 @@ export function OrganizationMembersPage() {
     items: OrganizationMember[]
     error: string | null
   } | null>(null)
+  const [invitationsState, setInvitationsState] = useState<{
+    orgId: number
+    items: OrganizationInvitation[]
+  } | null>(null)
+  const [incomingInvitations, setIncomingInvitations] = useState<
+    IncomingOrganizationInvitation[]
+  >([])
   const [loadedKey, setLoadedKey] = useState<string | null>(null)
   const [reloadToken, setReloadToken] = useState(0)
 
@@ -80,7 +95,13 @@ export function OrganizationMembersPage() {
   const [inviteEmail, setInviteEmail] = useState('')
   const [inviteRole, setInviteRole] = useState<OrganizationRole>('MEMBER')
   const [inviteEmailError, setInviteEmailError] = useState<string | null>(null)
-  const [addingMember, setAddingMember] = useState(false)
+  const [sendingInvite, setSendingInvite] = useState(false)
+  const [createdInvitation, setCreatedInvitation] =
+    useState<CreateOrganizationInvitationResponse | null>(null)
+  const [tokenCopied, setTokenCopied] = useState(false)
+
+  const [acceptTokenInput, setAcceptTokenInput] = useState('')
+  const [acceptingInvite, setAcceptingInvite] = useState(false)
 
   const [updatingMemberId, setUpdatingMemberId] = useState<number | null>(null)
   const [pendingRemoveMember, setPendingRemoveMember] =
@@ -91,6 +112,8 @@ export function OrganizationMembersPage() {
   const [deletingOrg, setDeletingOrg] = useState(false)
 
   const [feedback, setFeedback] = useState<PageFeedback | null>(null)
+
+  const canManageMembers = activeRole === 'OWNER' || activeRole === 'ADMIN'
 
   useEffect(() => {
     activeOrgIdRef.current = activeOrganizationId
@@ -105,19 +128,28 @@ export function OrganizationMembersPage() {
     const keyForRequest = requestKey
     const controller = new AbortController()
 
-    async function loadMembers() {
+    async function loadOrganizationData() {
       try {
-        const data = await fetchOrganizationMembers(
-          requestOrgId,
-          controller.signal,
-        )
+        const [members, incoming] = await Promise.all([
+          fetchOrganizationMembers(requestOrgId, controller.signal),
+          fetchIncomingInvitations(controller.signal).catch(() => []),
+        ])
+        let orgInvites: OrganizationInvitation[] = []
+        if (canManageMembers) {
+          orgInvites = await fetchOrganizationInvitations(
+            requestOrgId,
+            controller.signal,
+          ).catch(() => [])
+        }
         if (
           controller.signal.aborted ||
           activeOrgIdRef.current !== requestOrgId
         ) {
           return
         }
-        setMembersState({ orgId: requestOrgId, items: data, error: null })
+        setMembersState({ orgId: requestOrgId, items: members, error: null })
+        setInvitationsState({ orgId: requestOrgId, items: orgInvites })
+        setIncomingInvitations(incoming)
       } catch (err) {
         if (
           controller.signal.aborted ||
@@ -143,12 +175,12 @@ export function OrganizationMembersPage() {
       }
     }
 
-    void loadMembers()
+    void loadOrganizationData()
 
     return () => {
       controller.abort()
     }
-  }, [activeOrganizationId, requestKey])
+  }, [activeOrganizationId, requestKey, canManageMembers])
 
   if (activeOrganizationId === null || activeOrganization === null) {
     return <EmptyOrganizationPanel />
@@ -161,10 +193,13 @@ export function OrganizationMembersPage() {
       : null
   const members = currentMembersData?.items ?? []
   const loadError = currentMembersData?.error ?? null
+  const sentInvitations =
+    invitationsState && invitationsState.orgId === activeOrganizationId
+      ? invitationsState.items
+      : []
 
   const orgId = activeOrganizationId
   const orgName = activeOrganization.name
-  const canManageMembers = activeRole === 'OWNER' || activeRole === 'ADMIN'
   const isOwner = activeRole === 'OWNER'
   const assignableRoles = isOwner ? ALL_ROLES : ADMIN_ASSIGNABLE_ROLES
   const isDefaultOrganization = orgName === 'Default Organization'
@@ -179,7 +214,7 @@ export function OrganizationMembersPage() {
     return member.role !== 'OWNER'
   }
 
-  async function handleAddMember(event: FormEvent<HTMLFormElement>) {
+  async function handleSendInvitation(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
 
     const trimmedEmail = inviteEmail.trim()
@@ -197,27 +232,25 @@ export function OrganizationMembersPage() {
 
     setInviteEmailError(null)
     setFeedback(null)
-    setAddingMember(true)
+    setSendingInvite(true)
 
     try {
-      const added = await addOrganizationMember(orgId, {
+      const created = await createOrganizationInvitation(orgId, {
         email: trimmedEmail,
         role: targetRole,
       })
       if (activeOrgIdRef.current !== orgId) {
         return
       }
-      setMembersState((prev) =>
-        prev && prev.orgId === orgId
-          ? { ...prev, items: [...prev.items, added] }
-          : { orgId, items: [added], error: null },
-      )
+      setCreatedInvitation(created)
+      setTokenCopied(false)
       setInviteEmail('')
       setInviteRole('MEMBER')
+      setReloadToken((n) => n + 1)
       setFeedback({
         tone: 'success',
-        title: 'Member added',
-        message: `${added.email} joined ${orgName} as ${added.role}.`,
+        title: 'Invitation created',
+        message: `Invitation created for ${created.invitedEmail} (${created.role}). Share the single-use token below directly with the recipient.`,
       })
     } catch (err) {
       if (activeOrgIdRef.current !== orgId) {
@@ -225,13 +258,93 @@ export function OrganizationMembersPage() {
       }
       setFeedback({
         tone: 'error',
-        title: 'Unable to add member',
-        message: formatOrgMutationError(err, { action: 'add' }),
+        title: 'Unable to create invitation',
+        message: formatOrgMutationError(err, { action: 'invite' }),
       })
     } finally {
       if (activeOrgIdRef.current === orgId) {
-        setAddingMember(false)
+        setSendingInvite(false)
       }
+    }
+  }
+
+  async function handleCopyInvitationToken(token: string) {
+    if (!navigator.clipboard?.writeText) {
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(token)
+      setTokenCopied(true)
+    } catch {
+      // Ignore clipboard failures
+    }
+  }
+
+  async function handleRevokeInvitation(invitation: OrganizationInvitation) {
+    setFeedback(null)
+    try {
+      await revokeOrganizationInvitation(orgId, invitation.id)
+      setReloadToken((n) => n + 1)
+      setFeedback({
+        tone: 'success',
+        title: 'Invitation revoked',
+        message: `Revoked invitation for ${invitation.invitedEmail}.`,
+      })
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        title: 'Unable to revoke invitation',
+        message: formatOrgMutationError(err, { action: 'revoke' }),
+      })
+    }
+  }
+
+  async function handleAcceptInvitationSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const trimmedToken = acceptTokenInput.trim()
+    if (!trimmedToken || acceptingInvite) {
+      return
+    }
+    setAcceptingInvite(true)
+    setFeedback(null)
+    try {
+      const joinedOrg = await acceptOrganizationInvitation({ token: trimmedToken })
+      setAcceptTokenInput('')
+      await refreshOrganizations()
+      selectOrganization(joinedOrg.id)
+      setReloadToken((n) => n + 1)
+      setFeedback({
+        tone: 'success',
+        title: 'Invitation accepted',
+        message: `You joined ${joinedOrg.name} as ${joinedOrg.role}.`,
+      })
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        title: 'Unable to accept invitation',
+        message: formatOrgMutationError(err, { action: 'accept' }),
+      })
+    } finally {
+      setAcceptingInvite(false)
+    }
+  }
+
+  async function handleDeclineIncoming(invitation: IncomingOrganizationInvitation) {
+    setFeedback(null)
+    try {
+      await declineIncomingInvitation(invitation.id)
+      setReloadToken((n) => n + 1)
+      setFeedback({
+        tone: 'success',
+        title: 'Invitation declined',
+        message: `Declined invitation to ${invitation.organizationName}.`,
+      })
+    } catch (err) {
+      setFeedback({
+        tone: 'error',
+        title: 'Unable to decline invitation',
+        message: formatOrgMutationError(err, { action: 'revoke' }),
+      })
     }
   }
 
@@ -411,26 +524,27 @@ export function OrganizationMembersPage() {
       )}
 
       {canManageMembers && (
-        <section className="detail-card" aria-labelledby="add-member-heading">
+        <section className="detail-card" aria-labelledby="invite-member-heading">
           <div className="detail-card__header">
             <div>
-              <h2 id="add-member-heading" className="detail-card__section-title">
-                Add Member
+              <h2 id="invite-member-heading" className="detail-card__section-title">
+                Invite Member
               </h2>
               <p className="detail-card__subtitle">
-                Add an existing registered HookGuard user by email address.
+                Send a consent-based, expiring single-use invitation. Recipients
+                must sign in and accept before gaining organization access.
               </p>
             </div>
           </div>
 
           <form
             className="invite-form"
-            onSubmit={handleAddMember}
+            onSubmit={handleSendInvitation}
             noValidate
           >
             <div className="form-field invite-form__email">
               <label className="form-label" htmlFor="invite-member-email">
-                User Email
+                Recipient Email
               </label>
               <input
                 id="invite-member-email"
@@ -444,7 +558,7 @@ export function OrganizationMembersPage() {
                     setInviteEmailError(null)
                   }
                 }}
-                disabled={addingMember}
+                disabled={sendingInvite}
               />
               {inviteEmailError && (
                 <p className="form-error">{inviteEmailError}</p>
@@ -462,7 +576,7 @@ export function OrganizationMembersPage() {
                 onChange={(event) =>
                   setInviteRole(event.target.value as OrganizationRole)
                 }
-                disabled={addingMember}
+                disabled={sendingInvite}
               >
                 {assignableRoles.map((roleOption) => (
                   <option key={roleOption} value={roleOption}>
@@ -476,21 +590,163 @@ export function OrganizationMembersPage() {
               <button
                 type="submit"
                 className="btn btn--primary"
-                disabled={addingMember}
+                disabled={sendingInvite}
               >
-                {addingMember ? 'Adding...' : 'Add Member'}
+                {sendingInvite ? 'Creating Invite...' : 'Send Invitation'}
               </button>
             </div>
           </form>
 
           {!isOwner && (
             <p className="form-hint invite-form__hint">
-              Admins can assign MEMBER or ADMIN roles. Only an OWNER can grant
-              the OWNER role.
+              Admins can invite MEMBER or ADMIN roles. Only an OWNER can invite
+              with the OWNER role.
             </p>
           )}
         </section>
       )}
+
+      {canManageMembers && sentInvitations.length > 0 && (
+        <section className="table-card" aria-label="Organization invitations">
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Invited Email</th>
+                  <th>Role</th>
+                  <th>Status</th>
+                  <th>Expires</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sentInvitations.map((invitation) => (
+                  <tr key={invitation.id}>
+                    <td className="data-table__url mono-wrap">
+                      {invitation.invitedEmail}
+                    </td>
+                    <td>
+                      <span
+                        className={`role-badge role-badge--${invitation.role.toLowerCase()}`}
+                      >
+                        {invitation.role}
+                      </span>
+                    </td>
+                    <td>{invitation.status}</td>
+                    <td className="data-table__timestamp">
+                      {formatTimestamp(invitation.expiresAt)}
+                    </td>
+                    <td>
+                      {invitation.status === 'PENDING' &&
+                      (isOwner || invitation.role !== 'OWNER') ? (
+                        <button
+                          type="button"
+                          className="btn btn--danger-ghost btn--sm"
+                          onClick={() => void handleRevokeInvitation(invitation)}
+                        >
+                          Revoke
+                        </button>
+                      ) : (
+                        <span className="form-hint">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      <section className="detail-card" aria-labelledby="accept-invitation-heading">
+        <div className="detail-card__header">
+          <div>
+            <h2
+              id="accept-invitation-heading"
+              className="detail-card__section-title"
+            >
+              Accept Organization Invitation
+            </h2>
+            <p className="detail-card__subtitle">
+              Paste a single-use invitation token addressed to your account
+              email to join another organization.
+            </p>
+          </div>
+        </div>
+
+        <form
+          className="invite-form"
+          onSubmit={handleAcceptInvitationSubmit}
+          noValidate
+        >
+          <div className="form-field invite-form__email">
+            <label className="form-label" htmlFor="accept-invitation-token">
+              Invitation Token
+            </label>
+            <input
+              id="accept-invitation-token"
+              type="text"
+              className="form-input"
+              placeholder="hginv_..."
+              value={acceptTokenInput}
+              onChange={(event) => setAcceptTokenInput(event.target.value)}
+              disabled={acceptingInvite}
+            />
+          </div>
+          <div className="invite-form__submit">
+            <button
+              type="submit"
+              className="btn btn--primary"
+              disabled={acceptingInvite || !acceptTokenInput.trim()}
+            >
+              {acceptingInvite ? 'Accepting...' : 'Accept Invitation'}
+            </button>
+          </div>
+        </form>
+
+        {incomingInvitations.length > 0 && (
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Organization</th>
+                  <th>Role</th>
+                  <th>Invited By</th>
+                  <th>Expires</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {incomingInvitations.map((inv) => (
+                  <tr key={inv.id}>
+                    <td className="data-table__name">{inv.organizationName}</td>
+                    <td>
+                      <span
+                        className={`role-badge role-badge--${inv.role.toLowerCase()}`}
+                      >
+                        {inv.role}
+                      </span>
+                    </td>
+                    <td className="mono-wrap">{inv.invitedByEmail}</td>
+                    <td className="data-table__timestamp">
+                      {formatTimestamp(inv.expiresAt)}
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="btn btn--danger-ghost btn--sm"
+                        onClick={() => void handleDeclineIncoming(inv)}
+                      >
+                        Decline
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
 
       {loading && members.length === 0 && (
         <section className="status-panel" aria-live="polite">
@@ -630,6 +886,63 @@ export function OrganizationMembersPage() {
             </button>
           </div>
         </section>
+      )}
+
+      {createdInvitation && (
+        <Modal
+          title="Invitation Created — Share Token Once"
+          onClose={() => setCreatedInvitation(null)}
+        >
+          <div className="secret-dialog">
+            <div className="form-alert form-alert--warning" role="status">
+              <strong>Share this single-use invitation token securely.</strong>{' '}
+              Only a cryptographic hash is stored on the server; this token
+              cannot be retrieved again after closing this dialog.
+            </div>
+            <dl className="secret-meta">
+              <div className="secret-meta__row">
+                <dt>Invited Email</dt>
+                <dd className="mono-wrap">{createdInvitation.invitedEmail}</dd>
+              </div>
+              <div className="secret-meta__row">
+                <dt>Role</dt>
+                <dd>{createdInvitation.role}</dd>
+              </div>
+              <div className="secret-meta__row">
+                <dt>Expires</dt>
+                <dd>{formatTimestamp(createdInvitation.expiresAt)}</dd>
+              </div>
+            </dl>
+            <div className="secret-box">
+              <span className="secret-box__label">Invitation Token</span>
+              <div className="secret-box__value-row">
+                <code className="secret-box__code">
+                  {createdInvitation.invitationToken}
+                </code>
+                <button
+                  type="button"
+                  className="btn btn--secondary"
+                  onClick={() =>
+                    void handleCopyInvitationToken(
+                      createdInvitation.invitationToken,
+                    )
+                  }
+                >
+                  {tokenCopied ? 'Copied!' : 'Copy Token'}
+                </button>
+              </div>
+            </div>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={() => setCreatedInvitation(null)}
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </Modal>
       )}
 
       {pendingRemoveMember && (

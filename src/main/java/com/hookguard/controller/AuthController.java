@@ -4,12 +4,17 @@ import com.hookguard.dto.AuthUserResponse;
 import com.hookguard.dto.CsrfTokenResponse;
 import com.hookguard.dto.LoginRequest;
 import com.hookguard.dto.RegisterRequest;
+import com.hookguard.exception.RateLimitExceededException;
 import com.hookguard.security.CustomUserDetailsService;
 import com.hookguard.security.HookGuardUserPrincipal;
+import com.hookguard.security.InMemoryRateLimiterService;
+import com.hookguard.security.InMemoryRateLimiterService.RateLimitDecision;
 import com.hookguard.service.AuthService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -19,6 +24,7 @@ import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.InsufficientAuthenticationException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -40,6 +46,7 @@ public class AuthController {
     private final AuthenticationManager authenticationManager;
     private final SessionAuthenticationStrategy sessionAuthenticationStrategy;
     private final SecurityContextRepository securityContextRepository;
+    private final InMemoryRateLimiterService rateLimiterService;
     private final boolean cookieSecure;
 
     public AuthController(
@@ -49,10 +56,32 @@ public class AuthController {
             SecurityContextRepository securityContextRepository,
             @Value("${server.servlet.session.cookie.secure:true}") boolean cookieSecure
     ) {
+        this(
+                authService,
+                authenticationManager,
+                sessionAuthenticationStrategy,
+                securityContextRepository,
+                null,
+                cookieSecure
+        );
+    }
+
+    @Autowired
+    public AuthController(
+            AuthService authService,
+            AuthenticationManager authenticationManager,
+            SessionAuthenticationStrategy sessionAuthenticationStrategy,
+            SecurityContextRepository securityContextRepository,
+            ObjectProvider<InMemoryRateLimiterService> rateLimiterServiceProvider,
+            @Value("${server.servlet.session.cookie.secure:true}") boolean cookieSecure
+    ) {
         this.authService = authService;
         this.authenticationManager = authenticationManager;
         this.sessionAuthenticationStrategy = sessionAuthenticationStrategy;
         this.securityContextRepository = securityContextRepository;
+        this.rateLimiterService = rateLimiterServiceProvider != null
+                ? rateLimiterServiceProvider.getIfAvailable()
+                : null;
         this.cookieSecure = cookieSecure;
     }
 
@@ -78,9 +107,33 @@ public class AuthController {
             HttpServletResponse httpResponse
     ) {
         String normalizedEmail = CustomUserDetailsService.normalizeEmail(request.email());
-        Authentication authentication = authenticationManager.authenticate(
-                UsernamePasswordAuthenticationToken.unauthenticated(normalizedEmail, request.password())
-        );
+        String clientIp = httpRequest.getRemoteAddr();
+
+        if (rateLimiterService != null) {
+            RateLimitDecision decision = rateLimiterService.checkLoginAllowed(clientIp, normalizedEmail);
+            if (!decision.allowed()) {
+                throw new RateLimitExceededException(
+                        "Too many failed login attempts. Please try again later.",
+                        decision.retryAfterSeconds()
+                );
+            }
+        }
+
+        Authentication authentication;
+        try {
+            authentication = authenticationManager.authenticate(
+                    UsernamePasswordAuthenticationToken.unauthenticated(normalizedEmail, request.password())
+            );
+        } catch (AuthenticationException ex) {
+            if (rateLimiterService != null) {
+                rateLimiterService.recordLoginFailure(clientIp, normalizedEmail);
+            }
+            throw ex;
+        }
+
+        if (rateLimiterService != null) {
+            rateLimiterService.clearLoginFailures(clientIp, normalizedEmail);
+        }
 
         sessionAuthenticationStrategy.onAuthentication(authentication, httpRequest, httpResponse);
 

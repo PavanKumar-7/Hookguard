@@ -1,8 +1,14 @@
 package com.hookguard.config;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hookguard.config.RateLimitProperties;
+import com.hookguard.security.BoundedWebhookBodyFilter;
+import com.hookguard.security.InMemoryRateLimiterService;
+import com.hookguard.security.RateLimitFilter;
 import com.hookguard.security.RestAccessDeniedHandler;
 import com.hookguard.security.RestAuthenticationEntryPoint;
 import com.hookguard.security.SpaCsrfTokenRequestHandler;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -23,7 +29,9 @@ import org.springframework.security.web.context.HttpSessionSecurityContextReposi
 import org.springframework.security.web.context.SecurityContextRepository;
 import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.csrf.CsrfAuthenticationStrategy;
+import org.springframework.security.web.csrf.CsrfFilter;
 import org.springframework.security.web.csrf.CsrfTokenRepository;
+import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
@@ -105,8 +113,17 @@ public class SecurityConfig {
             CsrfTokenRepository csrfTokenRepository,
             SecurityContextRepository securityContextRepository,
             RestAuthenticationEntryPoint authenticationEntryPoint,
-            RestAccessDeniedHandler accessDeniedHandler
+            RestAccessDeniedHandler accessDeniedHandler,
+            ObjectProvider<ObjectMapper> objectMapperProvider,
+            ObjectProvider<InMemoryRateLimiterService> rateLimiterProvider,
+            ObjectProvider<RateLimitProperties> rateLimitPropertiesProvider,
+            @Value("${hookguard.security.hsts.include-sub-domains:false}") boolean hstsIncludeSubDomains
     ) throws Exception {
+        ObjectMapper objectMapper = objectMapperProvider.getIfAvailable(ObjectMapper::new);
+        BoundedWebhookBodyFilter boundedWebhookBodyFilter = new BoundedWebhookBodyFilter(objectMapper);
+        InMemoryRateLimiterService rateLimiter = rateLimiterProvider.getIfAvailable();
+        RateLimitProperties rateLimitProperties = rateLimitPropertiesProvider.getIfAvailable();
+
         http
                 .cors(Customizer.withDefaults())
                 .csrf(csrf -> csrf
@@ -123,9 +140,35 @@ public class SecurityConfig {
                         .authenticationEntryPoint(authenticationEntryPoint)
                         .accessDeniedHandler(accessDeniedHandler)
                 )
+                .headers(headers -> headers
+                        .contentSecurityPolicy(csp -> csp.policyDirectives(
+                                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                                        + "img-src 'self' data:; font-src 'self'; connect-src 'self'; "
+                                        + "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+                        ))
+                        .frameOptions(frame -> frame.deny())
+                        .contentTypeOptions(Customizer.withDefaults())
+                        .referrerPolicy(ref -> ref.policy(
+                                ReferrerPolicyHeaderWriter.ReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN
+                        ))
+                        .httpStrictTransportSecurity(hsts -> hsts
+                                .includeSubDomains(hstsIncludeSubDomains)
+                                .maxAgeInSeconds(31536000)
+                        )
+                )
                 .formLogin(AbstractHttpConfigurer::disable)
                 .httpBasic(AbstractHttpConfigurer::disable)
                 .logout(AbstractHttpConfigurer::disable)
+                .addFilterBefore(boundedWebhookBodyFilter, CsrfFilter.class);
+
+        if (rateLimiter != null && rateLimitProperties != null) {
+            http.addFilterBefore(
+                    new RateLimitFilter(rateLimiter, rateLimitProperties, objectMapper),
+                    BoundedWebhookBodyFilter.class
+            );
+        }
+
+        http
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/health").permitAll()

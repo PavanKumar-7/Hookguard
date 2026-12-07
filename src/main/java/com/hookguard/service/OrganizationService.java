@@ -1,6 +1,5 @@
 package com.hookguard.service;
 
-import com.hookguard.dto.AddOrganizationMemberRequest;
 import com.hookguard.dto.CreateOrganizationRequest;
 import com.hookguard.dto.OrganizationMemberResponse;
 import com.hookguard.dto.UpdateOrganizationMemberRoleRequest;
@@ -9,20 +8,18 @@ import com.hookguard.entity.AppUser;
 import com.hookguard.entity.Organization;
 import com.hookguard.entity.OrganizationMember;
 import com.hookguard.entity.OrganizationRole;
-import com.hookguard.exception.DuplicateOrganizationMemberException;
 import com.hookguard.exception.LastOrganizationOwnerException;
 import com.hookguard.exception.OrganizationMemberNotFoundException;
 import com.hookguard.exception.OrganizationNotEmptyException;
-import com.hookguard.exception.UserNotFoundException;
 import com.hookguard.repository.AppUserJpaRepository;
+import com.hookguard.repository.OrganizationInvitationJpaRepository;
 import com.hookguard.repository.OrganizationJpaRepository;
 import com.hookguard.repository.OrganizationMemberJpaRepository;
 import com.hookguard.repository.WebhookEndpointJpaRepository;
 import com.hookguard.repository.WebhookEventJpaRepository;
-import com.hookguard.security.CustomUserDetailsService;
 import com.hookguard.security.OrganizationAuthorizationService;
 import com.hookguard.security.OrganizationContext;
-import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -38,6 +35,7 @@ public class OrganizationService {
     private final AppUserJpaRepository userRepository;
     private final OrganizationJpaRepository organizationRepository;
     private final OrganizationMemberJpaRepository memberRepository;
+    private final OrganizationInvitationJpaRepository invitationRepository;
     private final WebhookEndpointJpaRepository endpointRepository;
     private final WebhookEventJpaRepository eventRepository;
     private final OrganizationAuthorizationService authorizationService;
@@ -50,9 +48,31 @@ public class OrganizationService {
             WebhookEventJpaRepository eventRepository,
             OrganizationAuthorizationService authorizationService
     ) {
+        this(
+                userRepository,
+                organizationRepository,
+                memberRepository,
+                null,
+                endpointRepository,
+                eventRepository,
+                authorizationService
+        );
+    }
+
+    @Autowired
+    public OrganizationService(
+            AppUserJpaRepository userRepository,
+            OrganizationJpaRepository organizationRepository,
+            OrganizationMemberJpaRepository memberRepository,
+            OrganizationInvitationJpaRepository invitationRepository,
+            WebhookEndpointJpaRepository endpointRepository,
+            WebhookEventJpaRepository eventRepository,
+            OrganizationAuthorizationService authorizationService
+    ) {
         this.userRepository = userRepository;
         this.organizationRepository = organizationRepository;
         this.memberRepository = memberRepository;
+        this.invitationRepository = invitationRepository;
         this.endpointRepository = endpointRepository;
         this.eventRepository = eventRepository;
         this.authorizationService = authorizationService;
@@ -87,32 +107,6 @@ public class OrganizationService {
                 .stream()
                 .map(this::toMemberResponse)
                 .toList();
-    }
-
-    @Transactional
-    public OrganizationMemberResponse addMember(OrganizationContext context, AddOrganizationMemberRequest request) {
-        authorizationService.requireMemberAdd(context, request.role());
-
-        String normalizedEmail = CustomUserDetailsService.normalizeEmail(request.email());
-        AppUser targetUser = userRepository.findByEmail(normalizedEmail)
-                .filter(AppUser::isEnabled)
-                .orElseThrow(() -> new UserNotFoundException("User not found"));
-
-        Organization organization = organizationRepository.findByIdForUpdate(context.organizationId())
-                .orElseThrow(() -> new AccessDeniedException("Access denied"));
-
-        if (memberRepository.findByOrganization_IdAndUser_Id(organization.getId(), targetUser.getId()).isPresent()) {
-            throw new DuplicateOrganizationMemberException("User is already a member of this organization");
-        }
-
-        try {
-            OrganizationMember saved = memberRepository.saveAndFlush(
-                    new OrganizationMember(targetUser, organization, request.role(), Instant.now())
-            );
-            return toMemberResponse(saved);
-        } catch (DataIntegrityViolationException ex) {
-            throw new DuplicateOrganizationMemberException("User is already a member of this organization", ex);
-        }
     }
 
     @Transactional
@@ -193,6 +187,10 @@ public class OrganizationService {
             );
         }
 
+        if (invitationRepository != null) {
+            invitationRepository.deleteAllByOrganization_Id(organization.getId());
+            invitationRepository.flush();
+        }
         memberRepository.deleteAllByOrganization_Id(organization.getId());
         memberRepository.flush();
         organizationRepository.delete(organization);

@@ -19,13 +19,20 @@ public interface WebhookEventJpaRepository extends JpaRepository<WebhookEvent, L
 
     Optional<WebhookEvent> findByEndpoint_IdAndEventId(Long endpointId, String eventId);
 
-    @EntityGraph(attributePaths = "endpoint")
-    Optional<WebhookEvent> findWithEndpointById(Long id);
+    @Query("""
+            SELECT e
+              FROM WebhookEvent e
+              JOIN FETCH e.endpoint ep
+              JOIN FETCH ep.organization
+             WHERE e.id = :id
+            """)
+    Optional<WebhookEvent> findWithEndpointById(@Param("id") Long id);
 
     @Query("""
             SELECT e
               FROM WebhookEvent e
               JOIN FETCH e.endpoint ep
+              JOIN FETCH ep.organization
              WHERE e.id = :id
                AND ep.organization.id = :organizationId
             """)
@@ -37,6 +44,8 @@ public interface WebhookEventJpaRepository extends JpaRepository<WebhookEvent, L
     boolean existsByIdAndEndpoint_Organization_Id(Long id, Long organizationId);
 
     boolean existsByEndpoint_Organization_Id(Long organizationId);
+
+    boolean existsByEndpoint_Id(Long endpointId);
 
     @Query("""
             SELECT e.id
@@ -53,6 +62,23 @@ public interface WebhookEventJpaRepository extends JpaRepository<WebhookEvent, L
              ORDER BY COALESCE(e.nextRetryAt, e.receivedAt) ASC, e.id ASC
             """)
     List<Long> findEligibleEventIdsForDelivery(@Param("now") Instant now, Pageable pageable);
+
+    @Query("""
+            SELECT e.id, ep.organization.id
+              FROM WebhookEvent e
+              JOIN e.endpoint ep
+             WHERE e.attemptCount < e.maxAttempts
+               AND (
+                    (e.status = com.hookguard.entity.WebhookEventStatus.PENDING
+                        AND (e.nextRetryAt IS NULL OR e.nextRetryAt <= :now))
+                    OR
+                    (e.status = com.hookguard.entity.WebhookEventStatus.RETRYING
+                        AND e.nextRetryAt IS NOT NULL
+                        AND e.nextRetryAt <= :now)
+               )
+             ORDER BY COALESCE(e.nextRetryAt, e.receivedAt) ASC, e.id ASC
+            """)
+    List<Object[]> findEligibleEventIdsWithOrganization(@Param("now") Instant now, Pageable pageable);
 
     @Modifying(clearAutomatically = true, flushAutomatically = true)
     @Query("""

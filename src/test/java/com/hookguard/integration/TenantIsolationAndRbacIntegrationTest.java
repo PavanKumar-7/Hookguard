@@ -12,6 +12,7 @@ import com.hookguard.entity.WebhookEvent;
 import com.hookguard.entity.WebhookEventStatus;
 import com.hookguard.repository.AppUserJpaRepository;
 import com.hookguard.repository.DeliveryAttemptJpaRepository;
+import com.hookguard.repository.OrganizationInvitationJpaRepository;
 import com.hookguard.repository.OrganizationJpaRepository;
 import com.hookguard.repository.OrganizationMemberJpaRepository;
 import com.hookguard.repository.WebhookEndpointJpaRepository;
@@ -82,6 +83,9 @@ class TenantIsolationAndRbacIntegrationTest {
     private OrganizationMemberJpaRepository memberRepository;
 
     @Autowired
+    private OrganizationInvitationJpaRepository invitationRepository;
+
+    @Autowired
     private WebhookEndpointJpaRepository endpointRepository;
 
     @Autowired
@@ -111,6 +115,7 @@ class TenantIsolationAndRbacIntegrationTest {
         attemptRepository.deleteAll();
         eventRepository.deleteAll();
         endpointRepository.deleteAll();
+        invitationRepository.deleteAll();
         memberRepository.deleteAll();
         organizationRepository.deleteAll();
         userRepository.deleteAll();
@@ -173,7 +178,9 @@ class TenantIsolationAndRbacIntegrationTest {
                                 """.formatted(targetUrl)))
                 .andExpect(status().isCreated())
                 .andReturn();
-        long endpointAId = objectMapper.readTree(createAResult.getResponse().getContentAsString()).get("id").asLong();
+        JsonNode createdA = objectMapper.readTree(createAResult.getResponse().getContentAsString());
+        long endpointAId = createdA.get("id").asLong();
+        String secretA = createdA.get("signingSecret").asText();
         WebhookEndpoint endpointA = endpointRepository.findByIdAndOrganization_Id(endpointAId, orgA.getId()).orElseThrow();
 
         WebhookEndpoint endpointB = endpointRepository.saveAndFlush(
@@ -338,7 +345,7 @@ class TenantIsolationAndRbacIntegrationTest {
 
         // 9. Public HMAC webhook ingestion and global scheduler work across Org A & Org B without session/header
         byte[] payloadA = "{\"org\":\"A\"}".getBytes(StandardCharsets.UTF_8);
-        String sigA = signatureService.computeSignatureHeader(payloadA, endpointA.getSigningSecret());
+        String sigA = signatureService.computeSignatureHeader(payloadA, secretA);
         MvcResult ingestA = mockMvc.perform(post("/api/webhooks/{endpointId}/events", endpointA.getId())
                         .header("X-Event-Id", "evt_pub_a")
                         .header("X-Event-Type", "order.created")
@@ -440,7 +447,7 @@ class TenantIsolationAndRbacIntegrationTest {
                         .header("X-Organization-Id", orgA.getId()))
                 .andExpect(status().isForbidden());
 
-        mockMvc.perform(post("/api/organizations/members")
+        mockMvc.perform(post("/api/organizations/invitations")
                         .session(memberSession.session())
                         .cookie(memberSession.xsrfCookie())
                         .header("X-XSRF-TOKEN", memberSession.xsrfCookie().getValue())
@@ -484,7 +491,7 @@ class TenantIsolationAndRbacIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.eventStatus").value("DELIVERED"));
 
-        MvcResult addedInvitee = mockMvc.perform(post("/api/organizations/members")
+        MvcResult invitedInvitee = mockMvc.perform(post("/api/organizations/invitations")
                         .session(adminSession.session())
                         .cookie(adminSession.xsrfCookie())
                         .header("X-XSRF-TOKEN", adminSession.xsrfCookie().getValue())
@@ -499,7 +506,27 @@ class TenantIsolationAndRbacIntegrationTest {
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.role").value("MEMBER"))
                 .andReturn();
-        long inviteeMemberId = objectMapper.readTree(addedInvitee.getResponse().getContentAsString()).get("id").asLong();
+        String inviteeToken = objectMapper.readTree(invitedInvitee.getResponse().getContentAsString())
+                .get("invitationToken").asText();
+
+        AuthSession inviteeSession = loginAs("invitee@example.com");
+        mockMvc.perform(post("/api/organizations/invitations/accept")
+                        .session(inviteeSession.session())
+                        .cookie(inviteeSession.xsrfCookie())
+                        .header("X-XSRF-TOKEN", inviteeSession.xsrfCookie().getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "token": "%s"
+                                }
+                                """.formatted(inviteeToken)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.role").value("MEMBER"));
+
+        long inviteeMemberId = memberRepository
+                .findByOrganization_IdAndUser_Id(orgA.getId(), extraUser.getId())
+                .orElseThrow()
+                .getId();
 
         mockMvc.perform(patch("/api/organizations/members/{memberId}", inviteeMemberId)
                         .session(adminSession.session())
@@ -529,7 +556,7 @@ class TenantIsolationAndRbacIntegrationTest {
                                 """))
                 .andExpect(status().isForbidden());
 
-        mockMvc.perform(post("/api/organizations/members")
+        mockMvc.perform(post("/api/organizations/invitations")
                         .session(adminSession.session())
                         .cookie(adminSession.xsrfCookie())
                         .header("X-XSRF-TOKEN", adminSession.xsrfCookie().getValue())
@@ -640,8 +667,8 @@ class TenantIsolationAndRbacIntegrationTest {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.status").value(409));
 
-        // Promote a second user to OWNER, then race removing/demoting both OWNERS concurrently
-        MvcResult addedSecondOwner = mockMvc.perform(post("/api/organizations/members")
+        // Invite and accept a second user as OWNER, then race demoting both OWNERS concurrently
+        MvcResult secondOwnerInvite = mockMvc.perform(post("/api/organizations/invitations")
                         .session(ownerASession.session())
                         .cookie(ownerASession.xsrfCookie())
                         .header("X-XSRF-TOKEN", ownerASession.xsrfCookie().getValue())
@@ -655,9 +682,26 @@ class TenantIsolationAndRbacIntegrationTest {
                                 """))
                 .andExpect(status().isCreated())
                 .andReturn();
-        long secondOwnerMemberId = objectMapper.readTree(addedSecondOwner.getResponse().getContentAsString()).get("id").asLong();
+        String secondOwnerToken = objectMapper.readTree(secondOwnerInvite.getResponse().getContentAsString())
+                .get("invitationToken").asText();
 
         AuthSession secondOwnerSession = loginAs("invitee@example.com");
+        mockMvc.perform(post("/api/organizations/invitations/accept")
+                        .session(secondOwnerSession.session())
+                        .cookie(secondOwnerSession.xsrfCookie())
+                        .header("X-XSRF-TOKEN", secondOwnerSession.xsrfCookie().getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "token": "%s"
+                                }
+                                """.formatted(secondOwnerToken)))
+                .andExpect(status().isOk());
+
+        long secondOwnerMemberId = memberRepository
+                .findByOrganization_IdAndUser_Id(orgA.getId(), extraUser.getId())
+                .orElseThrow()
+                .getId();
 
         CountDownLatch ready = new CountDownLatch(2);
         CountDownLatch start = new CountDownLatch(1);

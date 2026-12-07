@@ -4,11 +4,13 @@ import { Modal } from './Modal'
 
 export type SigningSecretModalProps = {
   endpoint: CreateWebhookEndpointResponse
+  mode?: 'created' | 'rotated'
   onClose: () => void
 }
 
 export function SigningSecretModal({
   endpoint,
+  mode = 'created',
   onClose,
 }: SigningSecretModalProps) {
   const [copied, setCopied] = useState(false)
@@ -44,12 +46,19 @@ export function SigningSecretModal({
     }
   }
 
+  const modalTitle =
+    mode === 'rotated'
+      ? 'Signing Secret Rotated — Save New Secret'
+      : 'Endpoint Created — Save Signing Secret'
+
   return (
-    <Modal title="Endpoint Created — Save Signing Secret" onClose={onClose}>
+    <Modal title={modalTitle} onClose={onClose}>
       <div className="secret-dialog">
         <div className="form-alert form-alert--warning" role="status">
-          <strong>Save this signing secret now.</strong> It is displayed only once
-          and cannot be retrieved again after you close this dialog.
+          <strong>Save this signing secret now.</strong>{' '}
+          {mode === 'rotated'
+            ? 'The previous signing secret has been revoked immediately. This new secret is displayed only once and cannot be retrieved again after closing this dialog.'
+            : 'It is displayed only once and cannot be retrieved again after you close this dialog.'}
         </div>
 
         <dl className="secret-meta">

@@ -1,6 +1,5 @@
 package com.hookguard.service;
 
-import com.hookguard.dto.AddOrganizationMemberRequest;
 import com.hookguard.dto.CreateOrganizationRequest;
 import com.hookguard.dto.OrganizationMemberResponse;
 import com.hookguard.dto.UpdateOrganizationMemberRoleRequest;
@@ -9,11 +8,10 @@ import com.hookguard.entity.AppUser;
 import com.hookguard.entity.Organization;
 import com.hookguard.entity.OrganizationMember;
 import com.hookguard.entity.OrganizationRole;
-import com.hookguard.exception.DuplicateOrganizationMemberException;
 import com.hookguard.exception.LastOrganizationOwnerException;
 import com.hookguard.exception.OrganizationNotEmptyException;
-import com.hookguard.exception.UserNotFoundException;
 import com.hookguard.repository.AppUserJpaRepository;
+import com.hookguard.repository.OrganizationInvitationJpaRepository;
 import com.hookguard.repository.OrganizationJpaRepository;
 import com.hookguard.repository.OrganizationMemberJpaRepository;
 import com.hookguard.repository.WebhookEndpointJpaRepository;
@@ -52,6 +50,9 @@ class OrganizationServiceTest {
     private OrganizationMemberJpaRepository memberRepository;
 
     @Mock
+    private OrganizationInvitationJpaRepository invitationRepository;
+
+    @Mock
     private WebhookEndpointJpaRepository endpointRepository;
 
     @Mock
@@ -65,6 +66,7 @@ class OrganizationServiceTest {
                 userRepository,
                 organizationRepository,
                 memberRepository,
+                invitationRepository,
                 endpointRepository,
                 eventRepository,
                 new OrganizationAuthorizationService()
@@ -90,17 +92,9 @@ class OrganizationServiceTest {
     }
 
     @Test
-    void enforcesRbacRulesForAddingUpdatingAndRemovingMembers() {
+    void enforcesRbacRulesForUpdatingAndRemovingMembers() {
         OrganizationContext memberContext = new OrganizationContext(3L, 10L, OrganizationRole.MEMBER);
         OrganizationContext adminContext = new OrganizationContext(2L, 10L, OrganizationRole.ADMIN);
-
-        assertThatThrownBy(() -> organizationService.addMember(
-                memberContext, new AddOrganizationMemberRequest("bob@example.com", OrganizationRole.MEMBER)
-        )).isInstanceOf(AccessDeniedException.class);
-
-        assertThatThrownBy(() -> organizationService.addMember(
-                adminContext, new AddOrganizationMemberRequest("bob@example.com", OrganizationRole.OWNER)
-        )).isInstanceOf(AccessDeniedException.class);
 
         Organization org = organization(10L, "Acme");
         AppUser ownerUser = user(1L, "owner@example.com", true);
@@ -111,40 +105,21 @@ class OrganizationServiceTest {
         when(memberRepository.findByIdAndOrganization_Id(100L, 10L)).thenReturn(Optional.of(ownerMember));
 
         assertThatThrownBy(() -> organizationService.updateMemberRole(
+                memberContext, 100L, new UpdateOrganizationMemberRoleRequest(OrganizationRole.MEMBER)
+        )).isInstanceOf(AccessDeniedException.class);
+
+        assertThatThrownBy(() -> organizationService.updateMemberRole(
                 adminContext, 100L, new UpdateOrganizationMemberRoleRequest(OrganizationRole.MEMBER)
+        )).isInstanceOf(AccessDeniedException.class);
+
+        assertThatThrownBy(() -> organizationService.updateMemberRole(
+                adminContext, 100L, new UpdateOrganizationMemberRoleRequest(OrganizationRole.OWNER)
         )).isInstanceOf(AccessDeniedException.class);
 
         assertThatThrownBy(() -> organizationService.removeMember(adminContext, 100L))
                 .isInstanceOf(AccessDeniedException.class);
 
         verifyNoInteractions(endpointRepository, eventRepository);
-    }
-
-    @Test
-    void preventsDuplicateMemberAndMissingOrDisabledUserWhenAddingMember() {
-        OrganizationContext ownerContext = new OrganizationContext(1L, 10L, OrganizationRole.OWNER);
-
-        when(userRepository.findByEmail("missing@example.com")).thenReturn(Optional.empty());
-        assertThatThrownBy(() -> organizationService.addMember(
-                ownerContext, new AddOrganizationMemberRequest("missing@example.com", OrganizationRole.MEMBER)
-        )).isInstanceOf(UserNotFoundException.class);
-
-        AppUser disabled = user(5L, "disabled@example.com", false);
-        when(userRepository.findByEmail("disabled@example.com")).thenReturn(Optional.of(disabled));
-        assertThatThrownBy(() -> organizationService.addMember(
-                ownerContext, new AddOrganizationMemberRequest("disabled@example.com", OrganizationRole.MEMBER)
-        )).isInstanceOf(UserNotFoundException.class);
-
-        AppUser activeBob = user(6L, "bob@example.com", true);
-        Organization org = organization(10L, "Acme");
-        when(userRepository.findByEmail("bob@example.com")).thenReturn(Optional.of(activeBob));
-        when(organizationRepository.findByIdForUpdate(10L)).thenReturn(Optional.of(org));
-        when(memberRepository.findByOrganization_IdAndUser_Id(10L, 6L))
-                .thenReturn(Optional.of(new OrganizationMember(activeBob, org, OrganizationRole.MEMBER, Instant.now())));
-
-        assertThatThrownBy(() -> organizationService.addMember(
-                ownerContext, new AddOrganizationMemberRequest("BOB@Example.com", OrganizationRole.ADMIN)
-        )).isInstanceOf(DuplicateOrganizationMemberException.class);
     }
 
     @Test

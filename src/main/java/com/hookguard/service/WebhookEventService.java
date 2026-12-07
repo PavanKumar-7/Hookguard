@@ -17,6 +17,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -37,6 +38,7 @@ public class WebhookEventService {
     private final WebhookEndpointJpaRepository endpointRepository;
     private final WebhookEventJpaRepository eventRepository;
     private final WebhookSignatureService signatureService;
+    private final SecretEncryptionService secretEncryptionService;
     private final ObjectMapper objectMapper;
     private final int defaultMaxAttempts;
 
@@ -49,21 +51,41 @@ public class WebhookEventService {
         this(endpointRepository, eventRepository, signatureService, objectMapper, DEFAULT_MAX_ATTEMPTS);
     }
 
+    public WebhookEventService(
+            WebhookEndpointJpaRepository endpointRepository,
+            WebhookEventJpaRepository eventRepository,
+            WebhookSignatureService signatureService,
+            ObjectMapper objectMapper,
+            int defaultMaxAttempts
+    ) {
+        this(
+                endpointRepository,
+                eventRepository,
+                signatureService,
+                SecretEncryptionService.createLegacyPlaintextFallbackForUnitTests(),
+                objectMapper,
+                defaultMaxAttempts
+        );
+    }
+
     @Autowired
     public WebhookEventService(
             WebhookEndpointJpaRepository endpointRepository,
             WebhookEventJpaRepository eventRepository,
             WebhookSignatureService signatureService,
+            SecretEncryptionService secretEncryptionService,
             ObjectMapper objectMapper,
             @Value("${hookguard.retry.max-automatic-attempts:4}") int defaultMaxAttempts
     ) {
         this.endpointRepository = endpointRepository;
         this.eventRepository = eventRepository;
         this.signatureService = signatureService;
+        this.secretEncryptionService = secretEncryptionService;
         this.objectMapper = objectMapper;
         this.defaultMaxAttempts = defaultMaxAttempts;
     }
 
+    @Transactional
     public WebhookEventAcceptedResponse receiveEvent(
             Long endpointId,
             String eventId,
@@ -82,7 +104,9 @@ public class WebhookEventService {
             throw new EndpointInactiveException(endpointId);
         }
 
-        signatureService.verifySignature(rawPayload, endpoint.getSigningSecret(), signatureHeader);
+        Long organizationId = endpoint.getOrganization() != null ? endpoint.getOrganization().getId() : null;
+        String plaintextSecret = secretEncryptionService.decrypt(endpoint.getSigningSecret(), organizationId);
+        signatureService.verifySignature(rawPayload, plaintextSecret, signatureHeader, trimmedEventId, trimmedEventType);
 
         String payloadText = validateAndDecodeJsonPayload(rawPayload);
 

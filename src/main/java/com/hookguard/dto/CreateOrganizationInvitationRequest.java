@@ -6,7 +6,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
-public record AddOrganizationMemberRequest(
+public record CreateOrganizationInvitationRequest(
         @NotBlank(message = "Email must not be blank")
         @Email(message = "Email must be valid")
         @Size(max = 255, message = "Email must not exceed 255 characters")
@@ -15,7 +15,7 @@ public record AddOrganizationMemberRequest(
         @NotNull(message = "Role must not be null")
         OrganizationRole role
 ) {
-    public AddOrganizationMemberRequest {
+    public CreateOrganizationInvitationRequest {
         email = email == null ? null : email.trim();
     }
 }
