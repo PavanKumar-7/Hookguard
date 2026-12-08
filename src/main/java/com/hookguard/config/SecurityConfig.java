@@ -8,6 +8,7 @@ import com.hookguard.security.RateLimitFilter;
 import com.hookguard.security.RestAccessDeniedHandler;
 import com.hookguard.security.RestAuthenticationEntryPoint;
 import com.hookguard.security.SpaCsrfTokenRequestHandler;
+import com.hookguard.service.AuthService;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -36,6 +37,7 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 
@@ -44,7 +46,28 @@ public class SecurityConfig {
 
     @Bean
     public PasswordEncoder passwordEncoder() {
-        return new BCryptPasswordEncoder();
+        BCryptPasswordEncoder delegate = new BCryptPasswordEncoder();
+        return new PasswordEncoder() {
+            @Override
+            public String encode(CharSequence rawPassword) {
+                return delegate.encode(rawPassword);
+            }
+
+            @Override
+            public boolean matches(CharSequence rawPassword, String encodedPassword) {
+                if (rawPassword == null
+                        || rawPassword.toString().getBytes(StandardCharsets.UTF_8).length
+                                > AuthService.MAX_BCRYPT_PASSWORD_BYTES) {
+                    return false;
+                }
+                return delegate.matches(rawPassword, encodedPassword);
+            }
+
+            @Override
+            public boolean upgradeEncoding(String encodedPassword) {
+                return delegate.upgradeEncoding(encodedPassword);
+            }
+        };
     }
 
     @Bean

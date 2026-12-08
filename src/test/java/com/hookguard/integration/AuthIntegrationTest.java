@@ -449,6 +449,89 @@ class AuthIntegrationTest {
     }
 
     @Test
+    void loginAllowsUpTo72Utf8BytesAndRejectsPasswordsExceeding72Utf8Bytes() throws Exception {
+        String exact72Ascii = "A".repeat(72);
+        String seventyThreePrefixMatch = exact72Ascii + "Z";
+        String exact72Utf8Multibyte = "b".repeat(70) + "\u00e9";
+        String seventyThreeUtf8Multibyte = "b".repeat(71) + "\u00e9";
+
+        String encoded72 = passwordEncoder.encode(exact72Ascii);
+        assertThat(passwordEncoder.matches(exact72Ascii, encoded72)).isTrue();
+        assertThat(passwordEncoder.matches(seventyThreePrefixMatch, encoded72)).isFalse();
+
+        userRepository.save(new AppUser(
+                "max72@example.com",
+                encoded72,
+                "Max 72 User",
+                true,
+                Instant.now()
+        ));
+        userRepository.save(new AppUser(
+                "utf72@example.com",
+                passwordEncoder.encode(exact72Utf8Multibyte),
+                "UTF8 72 User",
+                true,
+                Instant.now()
+        ));
+
+        Cookie xsrfCookie = fetchCsrfCookie(null);
+
+        mockMvc.perform(post("/api/auth/login")
+                        .cookie(xsrfCookie)
+                        .header("X-XSRF-TOKEN", xsrfCookie.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "email": "max72@example.com",
+                                  "password": "%s"
+                                }
+                                """.formatted(seventyThreePrefixMatch)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.message").value("Invalid email or password"));
+
+        mockMvc.perform(post("/api/auth/login")
+                        .cookie(xsrfCookie)
+                        .header("X-XSRF-TOKEN", xsrfCookie.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "email": "utf72@example.com",
+                                  "password": "%s"
+                                }
+                                """.formatted(seventyThreeUtf8Multibyte)))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.message").value("Invalid email or password"));
+
+        mockMvc.perform(post("/api/auth/login")
+                        .cookie(xsrfCookie)
+                        .header("X-XSRF-TOKEN", xsrfCookie.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "email": "max72@example.com",
+                                  "password": "%s"
+                                }
+                                """.formatted(exact72Ascii)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.email").value("max72@example.com"));
+
+        mockMvc.perform(post("/api/auth/login")
+                        .cookie(xsrfCookie)
+                        .header("X-XSRF-TOKEN", xsrfCookie.getValue())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "email": "utf72@example.com",
+                                  "password": "%s"
+                                }
+                                """.formatted(exact72Utf8Multibyte)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.email").value("utf72@example.com"));
+    }
+
+    @Test
     void logoutRequiresAuthenticationAndManagementApisRejectUnauthenticatedAndMissingCsrf() throws Exception {
         Cookie anonXsrf = fetchCsrfCookie(null);
 
